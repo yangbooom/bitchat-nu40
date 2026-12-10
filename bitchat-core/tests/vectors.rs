@@ -312,6 +312,48 @@ fn compressed_payloads_inflate() {
     assert_eq!(p.bytes(&mut scratch).unwrap(), &text[..]);
 }
 
+/// Capture-shaped frames from `examples/synthetic_capture.rs` (made-up keys, same shape as what the
+/// App Store build sent on 2026-12-10; real captures are kept out of this public repo because they
+/// carry a device's long-lived bitchat identity). Every frame must decode, re-encode byte-exact,
+/// and carry a valid signature: announces against their own key (direct TTL 7 and relayed TTL 6
+/// copies alike), messages against the key their sender announced.
+#[test]
+fn capture_frames_verify() {
+    let mut keys: std::collections::HashMap<[u8; 8], Vec<u8>> = Default::default();
+    let (mut announces, mut messages) = (0, 0);
+    let mut scratch = [0u8; 2048];
+    for line in include_str!("vectors/synthetic-rx.log").lines() {
+        let frame = hex(line.split_whitespace().nth(1).unwrap());
+        let p = Packet::decode(&frame).unwrap();
+        let mut out = [0u8; 512];
+        let n = p.encode(&mut out, false).unwrap();
+        assert_eq!(out[..n], frame[..], "re-encode");
+
+        let Payload::Plain(body) = p.payload else { panic!("no compressed frames in this capture") };
+        match p.msg_type {
+            bitchat_core::packet::msg_type::ANNOUNCE => {
+                let a = Announce::decode(body).unwrap();
+                assert_eq!(p.sender_id, peer_id(a.noise_public_key));
+                assert_eq!((a.capabilities, a.direct_neighbors.len()), (Some(0x0329), 8));
+                assert_eq!(sign::verify(&p, a.signing_public_key, &mut scratch), Ok(()), "announce from {}", a.nickname);
+                let mut tlv = [0u8; 256];
+                let n = a.encode(&mut tlv).unwrap();
+                assert_eq!(tlv[..n], body[..], "announce TLVs re-encode");
+                keys.insert(p.sender_id, a.signing_public_key.to_vec());
+                announces += 1;
+            }
+            bitchat_core::packet::msg_type::MESSAGE => {
+                let key = keys.get(&p.sender_id).expect("message before its sender's announce");
+                assert_eq!(sign::verify(&p, key, &mut scratch), Ok(()));
+                assert!(core::str::from_utf8(body).is_ok());
+                messages += 1;
+            }
+            t => panic!("unexpected type {t:#x}"),
+        }
+    }
+    assert_eq!((announces, messages, keys.len()), (21, 6, 2));
+}
+
 /// What the NU40 will send: a signed v1 announce, TTL 7, unpadded, and it must verify after a round trip.
 #[test]
 fn own_announce_round_trips() {
