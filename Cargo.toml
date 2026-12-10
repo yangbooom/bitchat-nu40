@@ -1,0 +1,5 @@
+[workspace]
+resolver = "3"
+# firmware/ (NU40, thumbv7em) joins later as its own crate with its own .cargo config,
+# so `cargo test` here keeps running bitchat-core on the host.
+members = ["bitchat-core"]

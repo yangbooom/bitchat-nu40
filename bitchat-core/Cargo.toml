@@ -1,0 +1,10 @@
+[package]
+name = "bitchat-core"
+version = "0.1.0"
+edition = "2024"
+description = "bitchat mesh protocol (packets, fragmentation, Noise sessions) for no_std targets"
+
+[dependencies]
+
+[dev-dependencies]
+serde_json = "1.0.157"
