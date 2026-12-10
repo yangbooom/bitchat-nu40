@@ -38,6 +38,27 @@ pub enum Payload<'a> {
     Deflate { original_len: u32, data: &'a [u8] },
 }
 
+impl<'a> Payload<'a> {
+    /// The payload as sent, inflating into `scratch` when the frame was compressed.
+    /// Fails if the stream is bad, does not fit `scratch`, or inflates to a length other than declared.
+    pub fn bytes<'s>(&self, scratch: &'s mut [u8]) -> Result<&'s [u8], Error>
+    where
+        'a: 's,
+    {
+        match *self {
+            Payload::Plain(p) => Ok(p),
+            Payload::Deflate { original_len, data } => {
+                let out = scratch.get_mut(..original_len as usize).ok_or(Error::BufferTooSmall)?;
+                // Raw DEFLATE (RFC 1951): Apple's COMPRESSION_ZLIB has no zlib header or adler32.
+                match miniz_oxide::inflate::decompress_slice_iter_to_slice(out, core::iter::once(data), false, true) {
+                    Ok(n) if n == out.len() => Ok(out),
+                    _ => Err(Error::BadDeflate),
+                }
+            }
+        }
+    }
+}
+
 /// A decoded frame, borrowing from the buffer it was decoded from.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Packet<'a> {

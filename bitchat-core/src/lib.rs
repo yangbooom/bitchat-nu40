@@ -2,6 +2,7 @@
 #![cfg_attr(not(test), no_std)]
 
 pub mod announce;
+pub mod fragment;
 pub mod packet;
 pub mod padding;
 pub mod sign;
@@ -29,4 +30,10 @@ pub enum Error {
     BadKey,
     /// Signature missing or does not verify.
     BadSignature,
+    /// Fragment header out of range: total 0 or over 10000, index >= total, no data, or nested fragment.
+    BadFragment,
+    /// Fragment disagrees with its assembly on total or original type.
+    Mismatch,
+    /// Compressed payload is not valid raw DEFLATE or inflates to the wrong length.
+    BadDeflate,
 }

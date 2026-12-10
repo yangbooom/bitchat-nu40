@@ -186,6 +186,118 @@ fn signatures_match_vectors() {
     }
 }
 
+use bitchat_core::fragment::{Fragment, Reassembler, TIMEOUT_MS};
+
+type Small = Reassembler<2, 2048, 32>;
+
+fn fragment_payloads(v: &Value) -> Vec<Vec<u8>> {
+    v["fragmentation"]["fragmentPayloadsHex"].as_array().unwrap().iter().map(|h| hex(h.as_str().unwrap())).collect()
+}
+
+/// Pushes fragments in `order`; returns the frame from the push that completed it, if any.
+fn reassemble(r: &mut Small, sender: [u8; 8], payloads: &[Vec<u8>], order: &[usize], now: u64) -> Option<Vec<u8>> {
+    let mut out = [0u8; 2048];
+    let mut done = None;
+    for &i in order {
+        let f = Fragment::decode(&payloads[i]).unwrap();
+        if let Some(n) = r.push(sender, &f, now, &mut out).unwrap() {
+            assert!(done.is_none(), "completed twice");
+            done = Some(out[..n].to_vec());
+        }
+    }
+    done
+}
+
+#[test]
+fn fragments_match_vector() {
+    let v = vectors();
+    let f = &v["fragmentation"];
+    let sender = id(&f["senderID"]);
+    let inner = hex(f["innerFrameHex"].as_str().unwrap());
+    let payloads = fragment_payloads(&v);
+
+    let first = Fragment::decode(&payloads[0]).unwrap();
+    assert_eq!(first.id.to_vec(), hex(f["fragmentIDHex"].as_str().unwrap()));
+    assert_eq!((first.index, first.total, first.original_type), (0, 3, f["originalType"].as_u64().unwrap() as u8));
+
+    for order in [[0, 1, 2], [2, 0, 1], [1, 2, 0]] {
+        let frame = reassemble(&mut Small::default(), sender, &payloads, &order, 0).unwrap();
+        assert_eq!(frame, inner, "order {order:?}");
+        let p = Packet::decode(&frame).unwrap();
+        assert_eq!(p.msg_type, first.original_type);
+        let mut scratch = [0u8; 256];
+        assert_eq!(p.payload.bytes(&mut scratch).unwrap(), &hex(f["innerPayloadHex"].as_str().unwrap())[..]);
+    }
+
+    // A repeated index is ignored, so a duplicate does not complete the frame early.
+    assert_eq!(reassemble(&mut Small::default(), sender, &payloads, &[0, 0, 1, 1], 0), None);
+    // The same fragment ID from another sender is a separate assembly.
+    let mut r = Small::default();
+    assert_eq!(reassemble(&mut r, sender, &payloads, &[0, 1], 0), None);
+    assert_eq!(reassemble(&mut r, [0xee; 8], &payloads, &[2], 0), None);
+    assert_eq!(reassemble(&mut r, sender, &payloads, &[2], 0), Some(inner.clone()));
+    // An assembly quiet for longer than the timeout starts over.
+    let mut r = Small::default();
+    assert_eq!(reassemble(&mut r, sender, &payloads, &[0, 1], 0), None);
+    assert_eq!(reassemble(&mut r, sender, &payloads, &[2], TIMEOUT_MS + 1), None);
+    assert_eq!(reassemble(&mut r, sender, &payloads, &[0, 1], TIMEOUT_MS + 2), Some(inner));
+}
+
+#[test]
+fn bad_fragments_are_refused() {
+    let v = vectors();
+    let payloads = fragment_payloads(&v);
+    let mut out = [0u8; 2048];
+    let mut r = Small::default();
+    r.push([1; 8], &Fragment::decode(&payloads[0]).unwrap(), 0, &mut out).unwrap();
+
+    let mut other_total = payloads[1].clone();
+    other_total[11] = 4;
+    assert_eq!(r.push([1; 8], &Fragment::decode(&other_total).unwrap(), 0, &mut out), Err(bitchat_core::Error::Mismatch));
+
+    for (byte, value) in [(11, 0), (9, 3), (12, 0x20)] {
+        let mut bad = payloads[1].clone();
+        bad[byte] = value;
+        assert_eq!(Fragment::decode(&bad), Err(bitchat_core::Error::BadFragment), "byte {byte} = {value}");
+    }
+    assert_eq!(Fragment::decode(&payloads[1][..13]), Err(bitchat_core::Error::BadFragment), "no data");
+    assert_eq!(Fragment::decode(&payloads[1][..12]), Err(bitchat_core::Error::Truncated));
+    // More parts than the reassembler can track.
+    let mut many = payloads[0].clone();
+    many[11] = 33;
+    assert_eq!(r.push([2; 8], &Fragment::decode(&many).unwrap(), 0, &mut out), Err(bitchat_core::Error::TooLarge));
+}
+
+/// iOS compresses payloads of 100 bytes or more with raw DEFLATE.
+#[test]
+fn compressed_payloads_inflate() {
+    let v = vectors();
+    let mut checked = 0;
+    for c in v["wirePayloadInterop"]["cases"].as_array().unwrap() {
+        let frame = hex(c["wireFrameHex"].as_str().unwrap());
+        let p = Packet::decode(&frame).unwrap();
+        assert_eq!(matches!(p.payload, Payload::Deflate { .. }), c["isCompressedOnWire"].as_bool().unwrap());
+        let mut scratch = [0u8; 1024];
+        assert_eq!(p.payload.bytes(&mut scratch).unwrap(), c["payloadUTF8"].as_str().unwrap().as_bytes(), "{}", c["name"]);
+        if let Payload::Deflate { original_len, data } = p.payload {
+            checked += 1;
+            let mut small = [0u8; 8];
+            assert_eq!(p.payload.bytes(&mut small), Err(bitchat_core::Error::BufferTooSmall));
+            let wrong = Payload::Deflate { original_len: original_len - 1, data };
+            assert_eq!(wrong.bytes(&mut scratch), Err(bitchat_core::Error::BadDeflate), "declared length must match");
+        }
+    }
+    assert_eq!(checked, 2);
+
+    // The vectors only use stored blocks; iOS sends Huffman-coded ones. This stream is
+    // Python zlib level 9, raw (wbits -15), BTYPE 01.
+    let text = b"the mesh is up near the north gate; relay running all evening. the mesh is up near the north gate; relay running all evening.";
+    let data = hex("2bc94855c84d2dce50c82c56282d50c84b4d2c5228018ae5e517956428a42796a45a2b14a5e624562a1495e6e565e6a52b24e6e428a496a582d87a60a5e46b0700");
+    let mut scratch = [0u8; 256];
+    let p = Payload::Deflate { original_len: text.len() as u32, data: &data };
+    assert_eq!(p.bytes(&mut scratch).unwrap(), &text[..]);
+}
+
 /// What the NU40 will send: a signed v1 announce, TTL 7, unpadded, and it must verify after a round trip.
 #[test]
 fn own_announce_round_trips() {
