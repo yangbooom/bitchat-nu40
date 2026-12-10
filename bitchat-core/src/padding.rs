@@ -8,6 +8,12 @@ pub fn block_size(len: usize) -> usize {
     if len == 0 || len > 2048 { len } else { len.div_ceil(256) * 256 }
 }
 
+/// Bucket for the Ed25519 signing preimage: the rule from before the 256-byte stride, which
+/// iOS 1.x and Android still sign with. The `+16` only picks the bucket; `pad` adds `target - len`.
+pub fn signing_block_size(len: usize) -> usize {
+    [256, 512, 1024, 2048].into_iter().find(|&b| len + 16 <= b).unwrap_or(len)
+}
+
 /// Pads `buf[..len]` up to `target` in place and returns `target`.
 /// Leaves the frame as is when it is already `target` long or the gap is over 255 bytes,
 /// the same as the iOS encoder.
