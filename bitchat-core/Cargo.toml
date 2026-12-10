@@ -3,6 +3,8 @@ name = "bitchat-core"
 version = "0.1.0"
 edition = "2024"
 description = "bitchat mesh protocol (packets, fragmentation, Noise sessions) for no_std targets"
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/yangbooom/bitchat-nu40"
 
 [dependencies]
 ed25519-dalek = "3"
