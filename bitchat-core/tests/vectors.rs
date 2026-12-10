@@ -262,6 +262,20 @@ fn bad_fragments_are_refused() {
     }
     assert_eq!(Fragment::decode(&payloads[1][..13]), Err(bitchat_core::Error::BadFragment), "no data");
     assert_eq!(Fragment::decode(&payloads[1][..12]), Err(bitchat_core::Error::Truncated));
+    // A fragment too big for the buffer is refused without cancelling the assembly it claims to join.
+    // Exactly the 150-byte inner frame: 64 + 64 + 22.
+    let mut tiny = Reassembler::<1, 150, 4>::default();
+    let sender = id(&v["fragmentation"]["senderID"]);
+    let inner = hex(v["fragmentation"]["innerFrameHex"].as_str().unwrap());
+    for i in [0, 1] {
+        tiny.push(sender, &Fragment::decode(&payloads[i]).unwrap(), 0, &mut out).unwrap();
+    }
+    let mut big = payloads[2].clone();
+    big.extend([0u8; 64]);
+    assert_eq!(tiny.push(sender, &Fragment::decode(&big).unwrap(), 0, &mut out), Err(bitchat_core::Error::TooLarge));
+    let n = tiny.push(sender, &Fragment::decode(&payloads[2]).unwrap(), 0, &mut out).unwrap().unwrap();
+    assert_eq!(out[..n], inner[..], "assembly survived the oversized fragment");
+
     // More parts than the reassembler can track.
     let mut many = payloads[0].clone();
     many[11] = 33;

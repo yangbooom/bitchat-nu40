@@ -33,6 +33,12 @@ impl<'a> Fragment<'a> {
 
 /// Fixed-size reassembly: `SLOTS` assemblies at once, each up to `BYTES` bytes in at most `PARTS` fragments.
 /// A new assembly takes a free slot or evicts the one that went quiet longest.
+///
+/// Fragments carry no signature and their sender ID is not authenticated, so anyone in radio range
+/// can flood the slots. Evicting the quietest assembly lets real traffic through again as soon as a
+/// flood stops; refusing new assemblies instead would block it for the whole timeout, and a
+/// per-sender cap does nothing against spoofed sender IDs. Always verify the reassembled frame's
+/// signature before trusting it.
 pub struct Reassembler<const SLOTS: usize, const BYTES: usize, const PARTS: usize> {
     slots: [Slot<BYTES, PARTS>; SLOTS],
 }
@@ -89,7 +95,8 @@ impl<const SLOTS: usize, const BYTES: usize, const PARTS: usize> Reassembler<SLO
         }
         let end = slot.len + frag.data.len();
         if end > BYTES {
-            slot.used = false; // can never complete in this buffer
+            // Refuse only this fragment, as iOS does: fragments are unsigned, so dropping the whole
+            // assembly would let anyone who copies its sender and ID off the air cancel it.
             return Err(Error::TooLarge);
         }
         slot.buf[slot.len..end].copy_from_slice(frag.data);
